@@ -4,6 +4,7 @@ import { verifyIngestToken } from '../../lib/auth';
 import { upsertNormalizedRuns } from '../../lib/ingest';
 import {
   parseAppleShortcutPayload,
+  parseFitBuffer,
   parseGpxXml,
   parseStravaArchiveZip,
   parseStravaCsv,
@@ -14,13 +15,18 @@ import {
 async function parseUploadedFile(file: File): Promise<NormalizedRunInput[]> {
   const name = file.name.toLowerCase();
   const cleanName = name.replace(/\.gz$/, '');
-  const bytes = new Uint8Array(await file.arrayBuffer());
+  const rawBytes = new Uint8Array(await file.arrayBuffer());
+  const bytes = name.endsWith('.gz') ? gunzipSync(rawBytes) : rawBytes;
 
   if (name.endsWith('.zip')) {
-    return parseStravaArchiveZip(bytes);
+    return await parseStravaArchiveZip(bytes);
+  }
+  if (cleanName.endsWith('.fit')) {
+    const parsed = await parseFitBuffer(bytes, file.name.replace(/\.fit(\.gz)?$/i, ''));
+    return parsed ? [parsed] : [];
   }
 
-  const text = name.endsWith('.gz') ? strFromU8(gunzipSync(bytes)) : strFromU8(bytes);
+  const text = strFromU8(bytes);
 
   if (cleanName.endsWith('.csv')) {
     return parseStravaCsv(text);
@@ -80,9 +86,15 @@ export const POST: APIRoute = async ({ request }) => {
         const parsed = parseTcxXml(xml);
         if (parsed) runs.push(parsed);
       }
+    } else if (contentType.includes('application/octet-stream')) {
+      const bytes = new Uint8Array(await request.arrayBuffer());
+      const parsed = await parseFitBuffer(bytes);
+      if (parsed) runs.push(parsed);
     } else {
       return new Response(
-        JSON.stringify({ error: 'Unsupported Content-Type. Use JSON, multipart/form-data, or GPX/TCX XML.' }),
+        JSON.stringify({
+          error: 'Unsupported Content-Type. Use JSON, multipart/form-data, GPX/TCX XML, or binary FIT.',
+        }),
         { status: 415, headers: { 'Content-Type': 'application/json' } },
       );
     }

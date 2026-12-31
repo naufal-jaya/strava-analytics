@@ -1,6 +1,7 @@
 import { gunzipSync, strFromU8, unzipSync } from 'fflate';
+import FitParser from 'fit-file-parser';
 
-export type IngestSource = 'ios_shortcut' | 'strava_archive' | 'gpx' | 'tcx';
+export type IngestSource = 'ios_shortcut' | 'strava_archive' | 'gpx' | 'tcx' | 'fit';
 
 export interface NormalizedSplitInput {
   split_index: number;
@@ -72,20 +73,69 @@ function normalizeSportType(rawType: string | null | undefined): string {
   return 'Run';
 }
 
-function defaultRunName(startIso: string): string {
-  const d = new Date(startIso);
-  const hour = Number.isNaN(d.getTime()) ? 8 : d.getUTCHours();
-  if (hour < 12) return 'Morning Run';
-  if (hour < 17) return 'Afternoon Run';
-  return 'Evening Run';
+export function defaultRunName(startIso: string, rawStart?: string): string {
+  // 1. If raw string has an explicit timezone offset like +07:00 or -05:00, use its local hour
+  let hour: number | null = null;
+  if (rawStart) {
+    const offsetMatch = rawStart.match(/T(\d{2}):\d{2}(?::\d{2}(?:\.\d+)?)?[+-]\d{2}:?\d{2}$/);
+    if (offsetMatch) {
+      hour = Number(offsetMatch[1]);
+    }
+  }
+
+  // 2. Otherwise format the UTC instant in APP_TIMEZONE (default Asia/Jakarta)
+  if (hour === null || !Number.isFinite(hour)) {
+    const d = new Date(startIso);
+    if (!Number.isNaN(d.getTime())) {
+      const timeZone =
+        (typeof process !== 'undefined' && process.env?.APP_TIMEZONE) || 'Asia/Jakarta';
+      try {
+        const formatted = new Intl.DateTimeFormat('en-US', {
+          hour: 'numeric',
+          hour12: false,
+          timeZone,
+        }).format(d);
+        hour = Number(formatted) % 24;
+      } catch {
+        hour = d.getUTCHours();
+      }
+    } else {
+      hour = 8;
+    }
+  }
+
+  if (hour >= 4 && hour < 12) return 'Morning Run';
+  if (hour >= 12 && hour < 17) return 'Afternoon Run';
+  if (hour >= 17 && hour < 21) return 'Evening Run';
+  return 'Night Run';
+}
+
+function unwrapQtyObject(raw: unknown): { value: unknown; unit?: string } {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const obj = raw as Record<string, unknown>;
+    if ('qty' in obj) {
+      return {
+        value: obj.qty,
+        unit: typeof obj.units === 'string' ? obj.units : typeof obj.unit === 'string' ? obj.unit : undefined,
+      };
+    }
+    if ('value' in obj) {
+      return {
+        value: obj.value,
+        unit: typeof obj.units === 'string' ? obj.units : typeof obj.unit === 'string' ? obj.unit : undefined,
+      };
+    }
+  }
+  return { value: raw };
 }
 
 export function parseDurationFlexible(raw: unknown): number | null {
-  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) {
-    return Math.round(raw);
+  const { value } = unwrapQtyObject(raw);
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+    return Math.round(value);
   }
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
   if (!trimmed) return null;
 
   // Plain numeric seconds
@@ -126,13 +176,14 @@ export function parseDistanceFlexible(
   unitHint?: string,
   assumeMeters = false,
 ): number | null {
+  const unwrapped = unwrapQtyObject(raw);
   let num: number | null = null;
-  let unit = (unitHint ?? '').trim().toLowerCase();
+  let unit = (unitHint ?? unwrapped.unit ?? '').trim().toLowerCase();
 
-  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) {
-    num = raw;
-  } else if (typeof raw === 'string') {
-    const trimmed = raw.trim().replace(/,/g, '');
+  if (typeof unwrapped.value === 'number' && Number.isFinite(unwrapped.value) && unwrapped.value >= 0) {
+    num = unwrapped.value;
+  } else if (typeof unwrapped.value === 'string') {
+    const trimmed = unwrapped.value.trim().replace(/,/g, '');
     if (!trimmed) return null;
     const match = trimmed.match(/^(\d+(?:\.\d+)?)\s*([a-zA-Z]+)?$/);
     if (!match) return null;
@@ -158,6 +209,32 @@ export function parseDistanceFlexible(
 
   // Heuristic when unit omitted: values < 100 are typically kilometers for runs
   return Number((num < 100 ? num * 1000 : num).toFixed(1));
+}
+
+function parseElevationFlexible(raw: unknown): number | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  const unwrapped = unwrapQtyObject(raw);
+  const unit = (unwrapped.unit ?? '').trim().toLowerCase();
+  let num: number | null = null;
+
+  if (typeof unwrapped.value === 'number' && Number.isFinite(unwrapped.value)) {
+    num = unwrapped.value;
+  } else if (typeof unwrapped.value === 'string') {
+    const trimmed = unwrapped.value.trim().replace(/,/g, '');
+    if (!trimmed) return undefined;
+    const match = trimmed.match(/^(-?\d+(?:\.\d+)?)\s*([a-zA-Z]+)?$/);
+    if (!match) return undefined;
+    num = Number(match[1]);
+    if (match[2] && match[2].toLowerCase() === 'ft') {
+      return Number((num / 3.28084).toFixed(1));
+    }
+  }
+
+  if (num === null || !Number.isFinite(num)) return undefined;
+  if (unit === 'ft' || unit === 'feet') {
+    return Number((num / 3.28084).toFixed(1));
+  }
+  return Number(num.toFixed(1));
 }
 
 export function haversineMeters(
@@ -384,14 +461,50 @@ function buildMetricsFromTrackpoints(points: TrackPoint[]): {
   };
 }
 
+function parseRouteArray(rawRoute: unknown): TrackPoint[] {
+  if (!Array.isArray(rawRoute) || rawRoute.length < 2) return [];
+  const points: TrackPoint[] = [];
+
+  for (const entry of rawRoute) {
+    if (!entry || typeof entry !== 'object') continue;
+    const p = entry as Record<string, unknown>;
+    const lat = Number(p.lat ?? p.latitude);
+    const lon = Number(p.lon ?? p.lng ?? p.longitude);
+    const eleRaw = p.altitude ?? p.ele ?? p.elevation;
+    const timeRaw = p.timestamp ?? p.date ?? p.time;
+    const hrRaw = p.hr ?? p.heartRate ?? p.heart_rate;
+    const distRaw = p.distance ?? p.distM;
+
+    const ele = eleRaw !== undefined && Number.isFinite(Number(eleRaw)) ? Number(eleRaw) : undefined;
+    const timeMs = timeRaw ? new Date(String(timeRaw)).getTime() : undefined;
+    const hr = hrRaw !== undefined && Number.isFinite(Number(hrRaw)) ? Number(hrRaw) : undefined;
+    const distM = distRaw !== undefined && Number.isFinite(Number(distRaw)) ? Number(distRaw) : undefined;
+
+    points.push({
+      lat: Number.isFinite(lat) ? lat : undefined,
+      lon: Number.isFinite(lon) ? lon : undefined,
+      ele,
+      timeMs: timeMs !== undefined && !Number.isNaN(timeMs) ? timeMs : undefined,
+      hr,
+      distM,
+    });
+  }
+
+  return points;
+}
+
 export function parseAppleShortcutPayload(body: unknown): NormalizedRunInput[] {
   let items: unknown[] = [];
   if (Array.isArray(body)) {
     items = body;
   } else if (body && typeof body === 'object') {
     const obj = body as Record<string, unknown>;
+    const dataObj =
+      obj.data && typeof obj.data === 'object' ? (obj.data as Record<string, unknown>) : null;
     if (Array.isArray(obj.workouts)) {
       items = obj.workouts;
+    } else if (dataObj && Array.isArray(dataObj.workouts)) {
+      items = dataObj.workouts;
     } else if (obj.workout && typeof obj.workout === 'object') {
       items = [obj.workout];
     } else {
@@ -405,18 +518,45 @@ export function parseAppleShortcutPayload(body: unknown): NormalizedRunInput[] {
     if (!raw || typeof raw !== 'object') continue;
     const item = raw as Record<string, unknown>;
 
-    const rawType = String(
-      item.type ?? item.workout_type ?? item.sport_type ?? item.activityType ?? 'Running',
-    );
-    if (!isRunningActivityType(rawType)) continue;
+    // Support embedded GPX XML string sent by webhook apps
+    const embeddedGpx = item.gpx ?? item.gpx_xml;
+    if (typeof embeddedGpx === 'string' && embeddedGpx.includes('<gpx')) {
+      const customName = typeof (item.name ?? item.title) === 'string' ? String(item.name ?? item.title) : undefined;
+      const parsedGpx = parseGpxXml(embeddedGpx, customName);
+      if (parsedGpx && parsedGpx.distance >= 50) {
+        results.push(parsedGpx);
+        continue;
+      }
+    }
 
-    const rawStart = item.start ?? item.start_date ?? item.startDate;
-    const startParsed = rawStart ? new Date(String(rawStart)) : null;
+    const rawType = String(
+      item.type ??
+        item.name_type ??
+        item.workout_type ??
+        item.sport_type ??
+        item.activityType ??
+        'Running',
+    );
+    // Health Auto Export puts workout name in `name` (e.g. "Outdoor Run")
+    const typeCandidate = isRunningActivityType(rawType)
+      ? rawType
+      : typeof item.name === 'string' && isRunningActivityType(item.name)
+        ? item.name
+        : rawType;
+    if (!isRunningActivityType(typeCandidate)) continue;
+
+    const rawStartValue = item.start ?? item.start_date ?? item.startDate;
+    const rawStartStr = rawStartValue ? String(rawStartValue) : undefined;
+    const startParsed = rawStartStr ? new Date(rawStartStr) : null;
     if (!startParsed || Number.isNaN(startParsed.getTime())) continue;
     const startIso = startParsed.toISOString();
 
     const rawEnd = item.end ?? item.end_date ?? item.endDate;
     const endParsed = rawEnd ? new Date(String(rawEnd)) : null;
+
+    // Optional route array (Health Auto Export / HealthPipe / custom webhook)
+    const routePoints = parseRouteArray(item.route ?? item.locations ?? item.points);
+    const routeMetrics = routePoints.length >= 2 ? buildMetricsFromTrackpoints(routePoints) : null;
 
     let durationSec = parseDurationFlexible(
       item.duration_seconds ?? item.moving_time ?? item.duration,
@@ -429,42 +569,61 @@ export function parseAppleShortcutPayload(body: unknown): NormalizedRunInput[] {
     ) {
       durationSec = Math.round((endParsed.getTime() - startParsed.getTime()) / 1000);
     }
+    if ((durationSec === null || durationSec === 0) && routeMetrics) {
+      durationSec = routeMetrics.movingTime;
+    }
 
     const assumeMeters = item.distance_meters !== undefined && item.distance_meters !== null;
-    const distanceM = parseDistanceFlexible(
+    let distanceM = parseDistanceFlexible(
       item.distance_meters ?? item.distance,
       typeof (item.distance_unit ?? item.unit) === 'string'
         ? String(item.distance_unit ?? item.unit)
         : undefined,
       assumeMeters,
     );
+    if ((distanceM === null || distanceM <= 0) && routeMetrics) {
+      distanceM = routeMetrics.distance;
+    }
 
-    if (distanceM === null || distanceM <= 0 || durationSec === null || durationSec <= 0) {
+    // Filter out accidental tiny taps (< 50 meters)
+    if (distanceM === null || distanceM < 50 || durationSec === null || durationSec <= 0) {
       continue;
     }
 
     const elapsedSec =
       parseDurationFlexible(item.elapsed_time) ??
+      routeMetrics?.elapsedTime ??
       (endParsed && !Number.isNaN(endParsed.getTime()) && endParsed.getTime() > startParsed.getTime()
         ? Math.round((endParsed.getTime() - startParsed.getTime()) / 1000)
         : durationSec);
 
-    const elevRaw = item.elevation_gain_meters ?? item.total_elevation_gain ?? item.elevation;
-    const elevation =
-      typeof elevRaw === 'number' && Number.isFinite(elevRaw)
-        ? elevRaw
-        : typeof elevRaw === 'string' && Number.isFinite(Number(elevRaw))
-          ? Number(elevRaw)
-          : undefined;
+    const elevRaw =
+      item.elevation_gain_meters ??
+      item.total_elevation_gain ??
+      item.elevationGain ??
+      item.elevationUp ??
+      item.elevationAscended ??
+      item.elevation;
+    const elevation = parseElevationFlexible(elevRaw) ?? routeMetrics?.totalElevationGain;
 
-    const avgHrRaw = item.average_heartrate ?? item.avg_hr;
-    const maxHrRaw = item.max_heartrate ?? item.max_hr;
-    const avgHr = Number.isFinite(Number(avgHrRaw)) && Number(avgHrRaw) > 0 ? Math.round(Number(avgHrRaw)) : undefined;
-    const maxHr = Number.isFinite(Number(maxHrRaw)) && Number(maxHrRaw) > 0 ? Math.round(Number(maxHrRaw)) : undefined;
+    const avgHrUnwrapped = unwrapQtyObject(item.average_heartrate ?? item.avg_hr ?? item.avgHeartRate);
+    const maxHrUnwrapped = unwrapQtyObject(item.max_heartrate ?? item.max_hr ?? item.maxHeartRate);
+    const avgHr =
+      Number.isFinite(Number(avgHrUnwrapped.value)) && Number(avgHrUnwrapped.value) > 0
+        ? Math.round(Number(avgHrUnwrapped.value))
+        : routeMetrics?.averageHeartrate;
+    const maxHr =
+      Number.isFinite(Number(maxHrUnwrapped.value)) && Number(maxHrUnwrapped.value) > 0
+        ? Math.round(Number(maxHrUnwrapped.value))
+        : routeMetrics?.maxHeartrate;
 
-    const rawName = item.name ?? item.title;
-    const name =
-      typeof rawName === 'string' && rawName.trim() ? rawName.trim() : defaultRunName(startIso);
+    const rawName = item.title ?? item.name;
+    // If title is generic like "Outdoor Run" or "Running", prefer localized time-of-day run name
+    const trimmedName = typeof rawName === 'string' ? rawName.trim() : '';
+    const isGenericTypeName =
+      !trimmedName ||
+      ['run', 'running', 'outdoor run', 'indoor run'].includes(trimmedName.toLowerCase());
+    const name = isGenericTypeName ? defaultRunName(startIso, rawStartStr) : trimmedName;
 
     results.push({
       source: 'ios_shortcut',
@@ -475,12 +634,14 @@ export function parseAppleShortcutPayload(body: unknown): NormalizedRunInput[] {
       moving_time: durationSec,
       elapsed_time: Math.max(durationSec, elapsedSec),
       average_speed: Number((distanceM / durationSec).toFixed(3)),
+      max_speed: routeMetrics?.maxSpeed,
       total_elevation_gain: elevation,
       average_heartrate: avgHr,
       max_heartrate: maxHr,
-      sport_type: normalizeSportType(rawType),
+      sport_type: normalizeSportType(typeCandidate),
       description: typeof item.description === 'string' ? item.description : undefined,
-      splits: [],
+      map_summary_polyline: routeMetrics?.polyline,
+      splits: routeMetrics?.splits ?? [],
     });
   }
 
@@ -603,6 +764,115 @@ export function parseTcxXml(xml: string, fallbackName?: string): NormalizedRunIn
   };
 }
 
+export async function parseFitBuffer(
+  bytes: Uint8Array,
+  fallbackName?: string,
+): Promise<NormalizedRunInput | null> {
+  const parser = new FitParser({
+    force: true,
+    speedUnit: 'm/s',
+    lengthUnit: 'm',
+    mode: 'list',
+  });
+
+  const data = (await parser.parseAsync(bytes)) as {
+    sessions?: Array<Record<string, unknown>>;
+    records?: Array<Record<string, unknown>>;
+    sports?: Array<Record<string, unknown>>;
+  };
+
+  const session = data.sessions?.[0];
+  const rawSport = String(session?.sport ?? data.sports?.[0]?.sport ?? 'running');
+  if (rawSport && rawSport.toLowerCase() !== 'generic' && !isRunningActivityType(rawSport)) {
+    return null;
+  }
+
+  const points: TrackPoint[] = [];
+  for (const rec of data.records ?? []) {
+    const lat = Number(rec.position_lat);
+    const lon = Number(rec.position_long);
+    const eleRaw = rec.enhanced_altitude ?? rec.altitude;
+    const distRaw = rec.distance;
+    const hrRaw = rec.heart_rate;
+    const ts = rec.timestamp;
+    const timeMs =
+      ts instanceof Date ? ts.getTime() : ts ? new Date(String(ts)).getTime() : undefined;
+
+    points.push({
+      lat: Number.isFinite(lat) ? lat : undefined,
+      lon: Number.isFinite(lon) ? lon : undefined,
+      ele: eleRaw !== undefined && Number.isFinite(Number(eleRaw)) ? Number(eleRaw) : undefined,
+      distM: distRaw !== undefined && Number.isFinite(Number(distRaw)) ? Number(distRaw) : undefined,
+      hr: hrRaw !== undefined && Number.isFinite(Number(hrRaw)) ? Number(hrRaw) : undefined,
+      timeMs: timeMs !== undefined && !Number.isNaN(timeMs) ? timeMs : undefined,
+    });
+  }
+
+  const metrics = buildMetricsFromTrackpoints(points);
+  const startRaw = session?.start_time;
+  const startDate =
+    metrics?.startDate ??
+    (startRaw instanceof Date
+      ? startRaw.toISOString()
+      : startRaw
+        ? new Date(String(startRaw)).toISOString()
+        : null);
+
+  if (!startDate) return null;
+
+  const distance =
+    session && Number.isFinite(Number(session.total_distance)) && Number(session.total_distance) > 0
+      ? Number(Number(session.total_distance).toFixed(1))
+      : metrics?.distance ?? 0;
+
+  const movingTime =
+    session && Number.isFinite(Number(session.total_timer_time)) && Number(session.total_timer_time) > 0
+      ? Math.round(Number(session.total_timer_time))
+      : metrics?.movingTime ?? 0;
+
+  const elapsedTime =
+    session && Number.isFinite(Number(session.total_elapsed_time)) && Number(session.total_elapsed_time) > 0
+      ? Math.round(Number(session.total_elapsed_time))
+      : metrics?.elapsedTime ?? movingTime;
+
+  if (distance <= 0 || movingTime <= 0) return null;
+
+  const ascent =
+    session && Number.isFinite(Number(session.total_ascent))
+      ? Number(session.total_ascent)
+      : metrics?.totalElevationGain;
+
+  const avgHr =
+    session && Number.isFinite(Number(session.avg_heart_rate)) && Number(session.avg_heart_rate) > 0
+      ? Math.round(Number(session.avg_heart_rate))
+      : metrics?.averageHeartrate;
+
+  const maxHr =
+    session && Number.isFinite(Number(session.max_heart_rate)) && Number(session.max_heart_rate) > 0
+      ? Math.round(Number(session.max_heart_rate))
+      : metrics?.maxHeartrate;
+
+  const startMs = new Date(startDate).getTime();
+
+  return {
+    source: 'fit',
+    source_activity_id: Math.floor(startMs / 1000),
+    name: fallbackName || defaultRunName(startDate),
+    start_date: startDate,
+    distance,
+    moving_time: movingTime,
+    elapsed_time: Math.max(movingTime, elapsedTime),
+    average_speed: Number((distance / movingTime).toFixed(3)),
+    max_speed: metrics?.maxSpeed,
+    total_elevation_gain: ascent,
+    average_heartrate: avgHr,
+    max_heartrate: maxHr,
+    sport_type: normalizeSportType(rawSport),
+    map_summary_polyline: metrics?.polyline,
+    splits: metrics?.splits ?? [],
+  };
+}
+
 export function parseCsvRows(csvText: string): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
@@ -708,7 +978,6 @@ export function parseStravaCsv(csvText: string): StravaCsvRun[] {
       const rawDist = r[distIdx].trim().replace(/,/g, '');
       const num = Number(rawDist);
       if (Number.isFinite(num) && num >= 0) {
-        // Strava CSV Distance column is usually km (with decimals or < 100)
         distanceM = rawDist.includes('.') || num < 100 ? num * 1000 : num;
       }
     }
@@ -725,7 +994,7 @@ export function parseStravaCsv(csvText: string): StravaCsvRun[] {
     const elevVal = elevIdx >= 0 ? Number(r[elevIdx]) : NaN;
     const avgSpeedVal = avgSpeedIdx >= 0 ? Number(r[avgSpeedIdx]) : NaN;
     const maxSpeedVal = maxSpeedIdx >= 0 ? Number(r[maxSpeedIdx]) : NaN;
-    const avgHrVal = avgHrIdx >= 0 ? Number(avgHrIdx) : NaN;
+    const avgHrVal = avgHrIdx >= 0 ? Number(r[avgHrIdx]) : NaN;
     const maxHrVal = maxHrIdx >= 0 ? Number(r[maxHrIdx]) : NaN;
 
     results.push({
@@ -756,12 +1025,11 @@ export function parseStravaCsv(csvText: string): StravaCsvRun[] {
   return results;
 }
 
-function decodeMaybeGzip(data: Uint8Array, path: string): string {
-  const bytes = path.toLowerCase().endsWith('.gz') ? gunzipSync(data) : data;
-  return strFromU8(bytes);
+function maybeGunzipBytes(data: Uint8Array, path: string): Uint8Array {
+  return path.toLowerCase().endsWith('.gz') ? gunzipSync(data) : data;
 }
 
-export function parseStravaArchiveZip(bytes: Uint8Array): NormalizedRunInput[] {
+export async function parseStravaArchiveZip(bytes: Uint8Array): Promise<NormalizedRunInput[]> {
   const entries = unzipSync(bytes);
   const entryNames = Object.keys(entries);
 
@@ -777,48 +1045,69 @@ export function parseStravaArchiveZip(bytes: Uint8Array): NormalizedRunInput[] {
     const csvText = strFromU8(entries[csvKey]);
     const csvRuns = parseStravaCsv(csvText);
 
-    return csvRuns.map((run) => {
-      if (!run.filename) return run;
+    const enriched: NormalizedRunInput[] = [];
+    for (const run of csvRuns) {
+      if (!run.filename) {
+        enriched.push(run);
+        continue;
+      }
+
       const lowerName = run.filename.toLowerCase();
       const baseName = run.filename.split('/').pop()?.toLowerCase() ?? lowerName;
       const fileData = lookup.get(lowerName) ?? lookup.get(baseName);
-      if (!fileData) return run;
+      if (!fileData) {
+        enriched.push(run);
+        continue;
+      }
 
       try {
         const lowerClean = lowerName.replace(/\.gz$/, '');
-        if (lowerClean.endsWith('.gpx') || lowerClean.endsWith('.tcx')) {
-          const xml = decodeMaybeGzip(fileData, lowerName);
-          const parsed = lowerClean.endsWith('.gpx')
-            ? parseGpxXml(xml, run.name)
-            : parseTcxXml(xml, run.name);
-          if (parsed) {
-            return {
-              ...run,
-              splits: parsed.splits,
-              map_summary_polyline: parsed.map_summary_polyline ?? run.map_summary_polyline,
-              average_heartrate: run.average_heartrate ?? parsed.average_heartrate,
-              max_heartrate: run.max_heartrate ?? parsed.max_heartrate,
-              total_elevation_gain: run.total_elevation_gain ?? parsed.total_elevation_gain,
-            };
-          }
+        const rawBytes = maybeGunzipBytes(fileData, lowerName);
+        let parsed: NormalizedRunInput | null = null;
+
+        if (lowerClean.endsWith('.gpx')) {
+          parsed = parseGpxXml(strFromU8(rawBytes), run.name);
+        } else if (lowerClean.endsWith('.tcx')) {
+          parsed = parseTcxXml(strFromU8(rawBytes), run.name);
+        } else if (lowerClean.endsWith('.fit')) {
+          parsed = await parseFitBuffer(rawBytes, run.name);
+        }
+
+        if (parsed) {
+          enriched.push({
+            ...run,
+            splits: parsed.splits,
+            map_summary_polyline: parsed.map_summary_polyline ?? run.map_summary_polyline,
+            average_heartrate: run.average_heartrate ?? parsed.average_heartrate,
+            max_heartrate: run.max_heartrate ?? parsed.max_heartrate,
+            total_elevation_gain: run.total_elevation_gain ?? parsed.total_elevation_gain,
+          });
+          continue;
         }
       } catch {
         // Keep CSV row even if individual track file is corrupt or unsupported.
       }
-      return run;
-    });
+      enriched.push(run);
+    }
+
+    return enriched;
   }
 
-  // Fallback: archive containing standalone GPX/TCX files
+  // Fallback: archive containing standalone GPX/TCX/FIT files
   const runs: NormalizedRunInput[] = [];
   for (const name of entryNames) {
     const lower = name.toLowerCase();
     const clean = lower.replace(/\.gz$/, '');
-    if (!clean.endsWith('.gpx') && !clean.endsWith('.tcx')) continue;
+    if (!clean.endsWith('.gpx') && !clean.endsWith('.tcx') && !clean.endsWith('.fit')) continue;
     try {
-      const xml = decodeMaybeGzip(entries[name], lower);
-      const base = name.split('/').pop()?.replace(/\.(gpx|tcx)(\.gz)?$/i, '');
-      const parsed = clean.endsWith('.gpx') ? parseGpxXml(xml, base) : parseTcxXml(xml, base);
+      const rawBytes = maybeGunzipBytes(entries[name], lower);
+      const base = name.split('/').pop()?.replace(/\.(gpx|tcx|fit)(\.gz)?$/i, '');
+      let parsed: NormalizedRunInput | null = null;
+
+      if (clean.endsWith('.gpx')) parsed = parseGpxXml(strFromU8(rawBytes), base);
+      else if (clean.endsWith('.tcx')) parsed = parseTcxXml(strFromU8(rawBytes), base);
+      else if (clean.endsWith('.fit')) parsed = await parseFitBuffer(rawBytes, base);
+
       if (parsed) runs.push(parsed);
     } catch {
       // Skip unreadable file.

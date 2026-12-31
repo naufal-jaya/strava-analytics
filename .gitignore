@@ -27,3 +27,5 @@ worker/auth/
 
 # jetbrains setting folder
 .idea/
+.vercel
+.env*

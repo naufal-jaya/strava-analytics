@@ -123,16 +123,16 @@ export default function ImportSyncView({ endpointUrl }: Props) {
             ref={inputRef}
             type="file"
             multiple
-            accept=".zip,.csv,.gpx,.tcx,.gz"
+            accept=".zip,.csv,.gpx,.tcx,.fit,.gz"
             className="hidden"
             onChange={(e) => void handleFiles(e.target.files)}
           />
           <UploadCloud className="mb-3 h-10 w-10 text-[#fc4c02]" />
           <div className="text-sm font-semibold text-white">
-            {uploading ? 'Parsing & syncing your runs…' : 'Drop Strava export .zip, .csv, .gpx, or .tcx files here'}
+            {uploading ? 'Parsing & syncing your runs…' : 'Drop Strava export .zip, .csv, .fit, .gpx, or .tcx files here'}
           </div>
           <div className="mt-1 text-xs text-gray-400">
-            or click to browse from your device
+            Supports Strava archives with .fit/.fit.gz/.gpx/.tcx track files — or click to browse
           </div>
         </div>
 
@@ -266,6 +266,11 @@ export default function ImportSyncView({ endpointUrl }: Props) {
               select <strong className="text-gray-200">Run Immediately</strong> → link your Shortcut.
             </li>
           </ol>
+          <div className="rounded-lg border border-amber-500/25 bg-amber-500/10 p-3 text-amber-200">
+            <strong>Want automatic GPS map, elevation &amp; 1 km splits?</strong> Apple&apos;s built-in Shortcuts{' '}
+            <em>Find Health Samples</em> only sends summary distance/duration. To auto-send full GPS routes &amp; elevation from Apple Health to the same endpoint above, use a webhook exporter app like{' '}
+            <strong>HealthPipe</strong> or <strong>Health Data Export</strong> (GPX/JSON POST with Bearer token) — or drop your <code className="text-amber-100">.gpx</code> / <code className="text-amber-100">.fit</code> / Strava archive <code className="text-amber-100">.zip</code> above to enrich existing runs automatically.
+          </div>
         </div>
       </section>
     </div>

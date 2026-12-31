@@ -2,6 +2,7 @@ import type { APIRoute } from 'astro';
 import { gunzipSync, strFromU8 } from 'fflate';
 import { upsertNormalizedRuns } from '../../lib/ingest';
 import {
+  parseFitBuffer,
   parseGpxXml,
   parseStravaArchiveZip,
   parseStravaCsv,
@@ -18,14 +19,16 @@ export const POST: APIRoute = async ({ request }) => {
       if (!(value instanceof File)) continue;
       const lower = value.name.toLowerCase();
       const clean = lower.replace(/\.gz$/, '');
-      const bytes = new Uint8Array(await value.arrayBuffer());
+      const rawBytes = new Uint8Array(await value.arrayBuffer());
+      const bytes = lower.endsWith('.gz') ? gunzipSync(rawBytes) : rawBytes;
 
       if (lower.endsWith('.zip')) {
-        runs.push(...parseStravaArchiveZip(bytes));
+        runs.push(...(await parseStravaArchiveZip(bytes)));
+      } else if (clean.endsWith('.fit')) {
+        const parsed = await parseFitBuffer(bytes, value.name.replace(/\.fit(\.gz)?$/i, ''));
+        if (parsed) runs.push(parsed);
       } else {
-        const text = lower.endsWith('.gz')
-          ? strFromU8(gunzipSync(bytes))
-          : strFromU8(bytes);
+        const text = strFromU8(bytes);
 
         if (clean.endsWith('.csv')) {
           runs.push(...parseStravaCsv(text));

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { strToU8, zipSync } from 'fflate';
 import {
+  defaultRunName,
   parseAppleShortcutPayload,
   parseGpxXml,
   parseStravaArchiveZip,
@@ -39,7 +40,19 @@ const SAMPLE_TCX = `<?xml version="1.0" encoding="UTF-8"?>
   </Activities>
 </TrainingCenterDatabase>`;
 
-test('parseAppleShortcutPayload handles batch, imperial units, and filters non-runs', () => {
+test('defaultRunName uses local timezone offset and Asia/Jakarta default', () => {
+  // 22:53 UTC = 05:53 WIB (Asia/Jakarta) -> Morning Run
+  assert.equal(defaultRunName('2026-12-26T22:53:58Z'), 'Morning Run');
+  // Explicit +07:00 offset at 17:23 -> Evening Run
+  assert.equal(
+    defaultRunName('2026-12-31T10:23:26.000Z', '2026-12-31T17:23:26+07:00'),
+    'Evening Run',
+  );
+  // 07:00 UTC = 14:00 WIB -> Afternoon Run
+  assert.equal(defaultRunName('2026-12-31T07:00:00Z'), 'Afternoon Run');
+});
+
+test('parseAppleShortcutPayload handles batch, imperial units, and filters non-runs and tiny taps', () => {
   const runs = parseAppleShortcutPayload({
     workouts: [
       {
@@ -50,6 +63,12 @@ test('parseAppleShortcutPayload handles batch, imperial units, and filters non-r
         unit: 'mi',
         duration: '25:00',
         average_heartrate: 158,
+      },
+      {
+        type: 'Outdoor Run',
+        start: '2026-12-31T10:23:26Z',
+        distance_meters: 2.9,
+        duration_seconds: 12,
       },
       {
         type: 'Cycling',
@@ -66,6 +85,33 @@ test('parseAppleShortcutPayload handles batch, imperial units, and filters non-r
   assert.ok(Math.abs(runs[0].distance - 4988.966) < 1);
   assert.equal(runs[0].moving_time, 1500);
   assert.equal(runs[0].average_heartrate, 158);
+});
+
+test('parseAppleShortcutPayload supports Health Auto Export route array with splits, elevation, and polyline', () => {
+  const runs = parseAppleShortcutPayload({
+    data: {
+      workouts: [
+        {
+          name: 'Outdoor Run',
+          start: '2026-12-30T23:00:00Z',
+          duration: { qty: 600, units: 'sec' },
+          distance: { qty: 2.0, units: 'km' },
+          elevationUp: { qty: 18, units: 'm' },
+          route: [
+            { lat: -6.2, lon: 106.8, altitude: 10, timestamp: '2026-12-30T23:00:00Z', hr: 145 },
+            { lat: -6.209, lon: 106.8, altitude: 18, timestamp: '2026-12-30T23:05:00Z', hr: 155 },
+            { lat: -6.218, lon: 106.8, altitude: 28, timestamp: '2026-12-30T23:10:00Z', hr: 162 },
+          ],
+        },
+      ],
+    },
+  });
+
+  assert.equal(runs.length, 1);
+  assert.equal(runs[0].name, 'Morning Run');
+  assert.equal(runs[0].total_elevation_gain, 18);
+  assert.ok(runs[0].map_summary_polyline && runs[0].map_summary_polyline.length > 4);
+  assert.ok(runs[0].splits.length >= 2);
 });
 
 test('parseGpxXml extracts distance, elevation gain, HR, polyline, and 1km splits', () => {
@@ -104,7 +150,7 @@ test('parseStravaCsv parses quoted rows and skips rides', () => {
   assert.equal(runs[0].filename, 'activities/12345.gpx');
 });
 
-test('parseStravaArchiveZip merges activities.csv metadata with GPX splits and polyline', () => {
+test('parseStravaArchiveZip merges activities.csv metadata with GPX splits and polyline', async () => {
   const csv = [
     'Activity ID,Activity Date,Activity Name,Activity Type,Elapsed Time,Moving Time,Distance,Elevation Gain,Filename',
     '12345,"Dec 30, 2026, 6:00:00 AM",Archive Run,Run,600,600,2.0,14,activities/12345.gpx',
@@ -115,7 +161,7 @@ test('parseStravaArchiveZip merges activities.csv metadata with GPX splits and p
     'activities/12345.gpx': strToU8(SAMPLE_GPX),
   });
 
-  const runs = parseStravaArchiveZip(zipped);
+  const runs = await parseStravaArchiveZip(zipped);
   assert.equal(runs.length, 1);
   assert.equal(runs[0].name, 'Archive Run');
   assert.equal(runs[0].source_activity_id, 12345);

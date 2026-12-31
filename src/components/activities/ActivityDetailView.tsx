@@ -9,7 +9,18 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { ArrowLeft, Calendar, Clock, Gauge, Heart, Mountain, Route } from 'lucide-react';
+import {
+  ArrowLeft,
+  Calendar,
+  Clock,
+  Gauge,
+  Heart,
+  MapPin,
+  Mountain,
+  Pencil,
+  Route,
+  Trash2,
+} from 'lucide-react';
 import type { ActivityRecord, ActivitySplitRecord, UnitSystem } from '../../lib/types';
 import { useUnitSystem } from '../../lib/unitStore';
 import {
@@ -30,23 +41,62 @@ interface Props {
   initialUnit: UnitSystem;
 }
 
-export default function ActivityDetailView({ activity, splits, initialUnit }: Props) {
+function getPathEndpoints(pathD: string | null): {
+  start: [number, number] | null;
+  end: [number, number] | null;
+} {
+  if (!pathD) return { start: null, end: null };
+  const matches = [...pathD.matchAll(/[ML](-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/g)];
+  if (matches.length === 0) return { start: null, end: null };
+  const first = matches[0];
+  const last = matches[matches.length - 1];
+  return {
+    start: [Number(first[1]), Number(first[2])],
+    end: [Number(last[1]), Number(last[2])],
+  };
+}
+
+export default function ActivityDetailView({
+  activity: initialActivity,
+  splits,
+  initialUnit,
+}: Props) {
   const unit = useUnitSystem(initialUnit);
   const labels = getUnitLabels(unit);
+  const [activity, setActivity] = useState<ActivityRecord>(initialActivity);
   const [mounted, setMounted] = useState(false);
+
+  // Edit state
+  const [editing, setEditing] = useState(false);
+  const [nameInput, setNameInput] = useState(initialActivity.name);
+  const [sportInput, setSportInput] = useState(initialActivity.sport_type ?? 'Run');
+  const [elevInput, setElevInput] = useState(
+    initialActivity.total_elevation_gain !== null &&
+      initialActivity.total_elevation_gain !== undefined
+      ? String(initialActivity.total_elevation_gain)
+      : '',
+  );
+  const [descInput, setDescInput] = useState(initialActivity.description ?? '');
+  const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [feedback, setFeedback] = useState<string | null>(null);
 
   useEffect(() => {
     setMounted(true);
   }, []);
 
   const routePath = useMemo(
-    () => decodePolylineToSvgPath(activity.map_summary_polyline, 440, 220, 18),
+    () => decodePolylineToSvgPath(activity.map_summary_polyline, 440, 220, 20),
     [activity.map_summary_polyline],
   );
+  const endpoints = useMemo(() => getPathEndpoints(routePath), [routePath]);
 
   const splitChartData = useMemo(() => {
     return splits.map((s) => {
-      const speed = s.average_speed && s.average_speed > 0 ? s.average_speed : s.distance / Math.max(1, s.moving_time ?? s.elapsed_time);
+      const speed =
+        s.average_speed && s.average_speed > 0
+          ? s.average_speed
+          : s.distance / Math.max(1, s.moving_time ?? s.elapsed_time);
       return {
         split: `Split ${s.split_index}`,
         shortSplit: `${s.split_index}`,
@@ -65,8 +115,56 @@ export default function ActivityDetailView({ activity, splits, initialUnit }: Pr
     minute: '2-digit',
   });
 
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const res = await fetch(`/api/activities/${activity.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: nameInput.trim(),
+          sport_type: sportInput,
+          total_elevation_gain: elevInput.trim() === '' ? null : Number(elevInput),
+          description: descInput.trim() || null,
+        }),
+      });
+      const json = (await res.json()) as { ok?: boolean; activity?: ActivityRecord; error?: string };
+      if (!res.ok || !json.activity) {
+        setFeedback(json.error ?? 'Failed to save changes.');
+      } else {
+        setActivity(json.activity);
+        setEditing(false);
+        setFeedback('Activity updated.');
+      }
+    } catch {
+      setFeedback('Network error saving changes.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDelete = async () => {
+    if (!window.confirm(`Delete "${activity.name}" permanently?`)) return;
+    setDeleting(true);
+    try {
+      const res = await fetch(`/api/activities/${activity.id}`, { method: 'DELETE' });
+      if (res.ok) {
+        window.location.href = '/activities';
+      } else {
+        setFeedback('Failed to delete activity.');
+        setDeleting(false);
+      }
+    } catch {
+      setFeedback('Network error deleting activity.');
+      setDeleting(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
+      {/* Header row */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <a
           href="/activities"
@@ -75,7 +173,8 @@ export default function ActivityDetailView({ activity, splits, initialUnit }: Pr
           <ArrowLeft className="h-3.5 w-3.5" />
           Back to Activities
         </a>
-        <div className="flex items-center gap-2 text-xs text-gray-400">
+
+        <div className="flex flex-wrap items-center gap-2 text-xs text-gray-400">
           <Calendar className="h-3.5 w-3.5" />
           <span>{dateLabel}</span>
           {activity.sport_type && (
@@ -83,8 +182,117 @@ export default function ActivityDetailView({ activity, splits, initialUnit }: Pr
               {activity.sport_type}
             </span>
           )}
+          <button
+            type="button"
+            onClick={() => {
+              setEditing((prev) => !prev);
+              setFeedback(null);
+            }}
+            className="ml-1 inline-flex items-center gap-1 rounded-lg border border-gray-700 bg-gray-900 px-2.5 py-1 text-xs font-medium text-gray-200 hover:bg-gray-800 cursor-pointer"
+          >
+            <Pencil className="h-3 w-3" />
+            {editing ? 'Cancel' : 'Edit'}
+          </button>
+          <button
+            type="button"
+            disabled={deleting}
+            onClick={() => void handleDelete()}
+            className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-xs font-medium text-rose-300 hover:bg-rose-500/20 cursor-pointer disabled:opacity-50"
+          >
+            <Trash2 className="h-3 w-3" />
+            {deleting ? 'Deleting…' : 'Delete'}
+          </button>
         </div>
       </div>
+
+      {feedback && (
+        <div className="rounded-xl border border-gray-800 bg-[#111827] px-4 py-2.5 text-xs text-gray-200">
+          {feedback}
+        </div>
+      )}
+
+      {/* Inline Edit Form */}
+      {editing && (
+        <form
+          onSubmit={(e) => void handleSave(e)}
+          className="rounded-2xl border border-[#fc4c02]/40 bg-[#111827] p-5 space-y-4"
+        >
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div className="sm:col-span-2">
+              <label className="mb-1 block text-xs font-medium text-gray-400">
+                Activity Name
+              </label>
+              <input
+                type="text"
+                required
+                value={nameInput}
+                onChange={(e) => setNameInput(e.target.value)}
+                className="w-full rounded-xl border border-gray-700 bg-gray-900 px-3 py-2 text-sm text-white outline-none focus:border-[#fc4c02]"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-gray-400">
+                Sport Type
+              </label>
+              <select
+                value={sportInput}
+                onChange={(e) => setSportInput(e.target.value)}
+                className="w-full rounded-xl border border-gray-700 bg-gray-900 px-3 py-2 text-sm text-white outline-none focus:border-[#fc4c02]"
+              >
+                <option value="Run">Run</option>
+                <option value="TrailRun">TrailRun</option>
+                <option value="VirtualRun">VirtualRun</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-gray-400">
+                Elevation Gain (meters)
+              </label>
+              <input
+                type="number"
+                min="0"
+                step="0.1"
+                value={elevInput}
+                onChange={(e) => setElevInput(e.target.value)}
+                placeholder="e.g. 42"
+                className="w-full rounded-xl border border-gray-700 bg-gray-900 px-3 py-2 text-sm text-white outline-none focus:border-[#fc4c02]"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="mb-1 block text-xs font-medium text-gray-400">
+                Notes / Description
+              </label>
+              <input
+                type="text"
+                value={descInput}
+                onChange={(e) => setDescInput(e.target.value)}
+                placeholder="Optional notes about the run..."
+                className="w-full rounded-xl border border-gray-700 bg-gray-900 px-3 py-2 text-sm text-white outline-none focus:border-[#fc4c02]"
+              />
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setEditing(false)}
+              className="rounded-xl border border-gray-700 bg-gray-900 px-4 py-2 text-xs font-semibold text-gray-300 hover:bg-gray-800 cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="rounded-xl bg-[#fc4c02] px-4 py-2 text-xs font-semibold text-white hover:bg-[#e34402] cursor-pointer disabled:opacity-50"
+            >
+              {saving ? 'Saving…' : 'Save Changes'}
+            </button>
+          </div>
+        </form>
+      )}
 
       {/* Hero Metrics */}
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-6">
@@ -130,24 +338,75 @@ export default function ActivityDetailView({ activity, splits, initialUnit }: Pr
         </div>
       )}
 
-      {/* Optional Route Preview */}
-      {routePath && (
-        <section className="rounded-2xl border border-gray-800 bg-[#111827] p-5">
-          <h2 className="mb-3 text-sm font-bold text-white">Route Preview</h2>
+      {/* Route Preview */}
+      <section className="rounded-2xl border border-gray-800 bg-[#111827] p-5">
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="flex items-center gap-2 text-sm font-bold text-white">
+            <MapPin className="h-4 w-4 text-[#fc4c02]" />
+            Route Map
+          </h2>
+          {routePath && (
+            <div className="flex items-center gap-3 text-[11px] text-gray-400">
+              <span className="inline-flex items-center gap-1">
+                <span className="h-2 w-2 rounded-full bg-emerald-400" />
+                Start
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="h-2 w-2 rounded-full bg-[#fc4c02]" />
+                Finish
+              </span>
+            </div>
+          )}
+        </div>
+
+        {routePath ? (
           <div className="flex justify-center rounded-xl border border-gray-800/80 bg-[#0a0e17] p-4">
-            <svg viewBox="0 0 440 220" className="h-52 w-full max-w-xl">
+            <svg viewBox="0 0 440 220" className="h-56 w-full max-w-2xl">
+              <line x1="0" y1="55" x2="440" y2="55" stroke="#1f2937" strokeDasharray="3 3" strokeWidth="0.7" />
+              <line x1="0" y1="110" x2="440" y2="110" stroke="#1f2937" strokeDasharray="3 3" strokeWidth="0.7" />
+              <line x1="0" y1="165" x2="440" y2="165" stroke="#1f2937" strokeDasharray="3 3" strokeWidth="0.7" />
               <path
                 d={routePath}
                 fill="none"
                 stroke="#fc4c02"
-                strokeWidth="3"
+                strokeWidth="3.2"
                 strokeLinecap="round"
                 strokeLinejoin="round"
               />
+              {endpoints.start && (
+                <circle
+                  cx={endpoints.start[0]}
+                  cy={endpoints.start[1]}
+                  r="5"
+                  fill="#34d399"
+                  stroke="#0a0e17"
+                  strokeWidth="2"
+                />
+              )}
+              {endpoints.end && (
+                <circle
+                  cx={endpoints.end[0]}
+                  cy={endpoints.end[1]}
+                  r="5"
+                  fill="#fc4c02"
+                  stroke="#0a0e17"
+                  strokeWidth="2"
+                />
+              )}
             </svg>
           </div>
-        </section>
-      )}
+        ) : (
+          <div className="rounded-xl border border-dashed border-gray-800 bg-[#0a0e17]/60 px-5 py-8 text-center text-xs text-gray-400">
+            No GPS route stored for this run yet. Basic Apple Shortcuts only sends summary numbers — upload a{' '}
+            <code className="text-gray-300">.gpx</code>, <code className="text-gray-300">.fit</code>, or Strava archive{' '}
+            <code className="text-gray-300">.zip</code> on{' '}
+            <a href="/import" className="font-semibold text-[#ff7034] hover:underline">
+              Sync & Import
+            </a>{' '}
+            to enrich this run with its map, elevation, and splits.
+          </div>
+        )}
+      </section>
 
       {/* Splits Chart & Table */}
       <section className="rounded-2xl border border-gray-800 bg-[#111827] overflow-hidden">
@@ -275,8 +534,13 @@ export default function ActivityDetailView({ activity, splits, initialUnit }: Pr
             </div>
           </div>
         ) : (
-          <div className="px-5 py-10 text-center text-sm text-gray-500">
-            No splits recorded for this activity yet. Run the Playwright worker to hydrate split details.
+          <div className="px-5 py-10 text-center text-xs text-gray-400">
+            No splits recorded for this activity yet. Upload a <code className="text-gray-300">.gpx</code>,{' '}
+            <code className="text-gray-300">.fit</code>, or Strava archive <code className="text-gray-300">.zip</code> on{' '}
+            <a href="/import" className="font-semibold text-[#ff7034] hover:underline">
+              Sync & Import
+            </a>{' '}
+            to compute exact 1 km splits automatically.
           </div>
         )}
       </section>

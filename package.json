@@ -20,6 +20,7 @@
     "@types/react-dom": "^19.3.0",
     "astro": "^6.4.8",
     "fflate": "^0.8.4",
+    "fit-file-parser": "^7.2.0",
     "lucide-react": "^1.97.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
