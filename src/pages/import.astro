@@ -1,0 +1,16 @@
+---
+import DashboardLayout from '../layouts/DashboardLayout.astro';
+import ImportSyncView from '../components/import/ImportSyncView';
+import { getLastSyncInfo } from '../lib/data';
+
+const lastSync = await getLastSyncInfo();
+const endpointUrl = `${Astro.url.origin}/api/ingest`;
+---
+
+<DashboardLayout
+  title="Sync & Import"
+  description="Backfill historical Strava exports and set up automatic iPhone Shortcuts sync"
+  lastSync={lastSync}
+>
+  <ImportSyncView client:load endpointUrl={endpointUrl} />
+</DashboardLayout>

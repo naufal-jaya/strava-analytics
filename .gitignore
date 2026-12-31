@@ -17,6 +17,11 @@ pnpm-debug.log*
 .env
 .env.production
 
+# playwright auth state & vercel
+worker/auth/
+*.storageState.json
+.vercel/
+
 # macOS-specific files
 .DS_Store
 

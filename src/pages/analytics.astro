@@ -1,0 +1,22 @@
+---
+import DashboardLayout from '../layouts/DashboardLayout.astro';
+import AnalyticsView from '../components/analytics/AnalyticsView';
+import { getAllActivities, getLastSyncInfo } from '../lib/data';
+
+const [activities, lastSync] = await Promise.all([
+  getAllActivities(),
+  getLastSyncInfo(),
+]);
+---
+
+<DashboardLayout
+  title="Performance Analytics"
+  description="Pace trends, distributions, training volume, and year-over-year comparisons"
+  lastSync={lastSync}
+>
+  <AnalyticsView
+    client:load
+    activities={activities}
+    initialUnit={Astro.locals.unitSystem}
+  />
+</DashboardLayout>

@@ -1,0 +1,47 @@
+---
+import DashboardLayout from '../../layouts/DashboardLayout.astro';
+import ActivityDetailView from '../../components/activities/ActivityDetailView';
+import { getActivityById, getLastSyncInfo } from '../../lib/data';
+
+const { id } = Astro.params;
+if (!id) {
+  return Astro.redirect('/activities', 302);
+}
+
+const [{ activity, splits }, lastSync] = await Promise.all([
+  getActivityById(id),
+  getLastSyncInfo(),
+]);
+
+if (!activity) {
+  Astro.response.status = 404;
+}
+---
+
+<DashboardLayout
+  title={activity ? activity.name : 'Activity Not Found'}
+  description={activity ? 'Detailed metrics, pace chart, and recorded splits' : 'Requested activity does not exist'}
+  lastSync={lastSync}
+>
+  {activity ? (
+    <ActivityDetailView
+      client:load
+      activity={activity}
+      splits={splits}
+      initialUnit={Astro.locals.unitSystem}
+    />
+  ) : (
+    <div class="rounded-2xl border border-gray-800 bg-[#111827] p-10 text-center">
+      <h2 class="text-lg font-bold text-white">Activity not found</h2>
+      <p class="mt-2 text-sm text-gray-400">
+        This activity may have been removed or belongs to a different account.
+      </p>
+      <a
+        href="/activities"
+        class="mt-5 inline-flex rounded-xl bg-[#fc4c02] px-4 py-2 text-sm font-semibold text-white hover:bg-[#e34402] transition-colors"
+      >
+        Back to Activities
+      </a>
+    </div>
+  )}
+</DashboardLayout>

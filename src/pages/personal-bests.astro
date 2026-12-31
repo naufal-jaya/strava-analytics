@@ -1,0 +1,32 @@
+---
+import DashboardLayout from '../layouts/DashboardLayout.astro';
+import PersonalBestsView from '../components/personal-bests/PersonalBestsView';
+import {
+  getAllActivities,
+  getAllSplits,
+  getBestEfforts,
+  getLastSyncInfo,
+} from '../lib/data';
+import { computePersonalBests } from '../lib/analytics';
+
+const [activities, splitsByActivity, dbBestEfforts, lastSync] = await Promise.all([
+  getAllActivities(),
+  getAllSplits(),
+  getBestEfforts(),
+  getLastSyncInfo(),
+]);
+
+const cards = computePersonalBests(activities, splitsByActivity, dbBestEfforts);
+---
+
+<DashboardLayout
+  title="Personal Bests"
+  description="Fastest 1K, 5K, 10K, Half Marathon, and Marathon efforts and progression"
+  lastSync={lastSync}
+>
+  <PersonalBestsView
+    client:load
+    cards={cards}
+    initialUnit={Astro.locals.unitSystem}
+  />
+</DashboardLayout>

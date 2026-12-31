@@ -1,0 +1,22 @@
+---
+import DashboardLayout from '../../layouts/DashboardLayout.astro';
+import ActivityHistoryView from '../../components/activities/ActivityHistoryView';
+import { getLastSyncInfo, queryActivities } from '../../lib/data';
+
+const [initialData, lastSync] = await Promise.all([
+  queryActivities({ page: 1, pageSize: 20, sort: 'date_desc' }),
+  getLastSyncInfo(),
+]);
+---
+
+<DashboardLayout
+  title="Activity History"
+  description="Search, filter, and inspect every synced run"
+  lastSync={lastSync}
+>
+  <ActivityHistoryView
+    client:load
+    initialData={initialData}
+    initialUnit={Astro.locals.unitSystem}
+  />
+</DashboardLayout>

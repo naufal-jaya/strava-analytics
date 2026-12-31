@@ -1,0 +1,7 @@
+# Environment variables
+.env
+.env.*
+
+# Worker build output
+dist/
+node_modules/

@@ -1,0 +1,231 @@
+---
+import '../styles/global.css';
+import UnitToggle from '../components/UnitToggle';
+import type { LastSyncInfo } from '../lib/types';
+
+interface Props {
+  title: string;
+  description?: string;
+  lastSync?: LastSyncInfo;
+}
+
+const { title, description, lastSync } = Astro.props;
+const currentPath = Astro.url.pathname;
+const unitSystem = Astro.locals.unitSystem ?? 'metric';
+
+const navItems = [
+  { href: '/', label: 'Overview', icon: 'dashboard' },
+  { href: '/personal-bests', label: 'Personal Bests', icon: 'trophy' },
+  { href: '/analytics', label: 'Analytics', icon: 'chart' },
+  { href: '/activities', label: 'Activities', icon: 'list' },
+  { href: '/import', label: 'Sync & Import', icon: 'upload' },
+];
+
+function isActive(href: string): boolean {
+  if (href === '/') return currentPath === '/';
+  return currentPath === href || currentPath.startsWith(`${href}/`);
+}
+
+function formatSyncBadge(info?: LastSyncInfo): { text: string; tone: string } {
+  if (!info || !info.timestamp) {
+    return { text: 'Not synced yet', tone: 'text-gray-400 border-gray-800 bg-gray-900' };
+  }
+  const date = new Date(info.timestamp);
+  const diffMin = Math.max(0, Math.round((Date.now() - date.getTime()) / 60000));
+  let ago = 'just now';
+  if (diffMin >= 1 && diffMin < 60) ago = `${diffMin}m ago`;
+  else if (diffMin >= 60 && diffMin < 1440) ago = `${Math.round(diffMin / 60)}h ago`;
+  else if (diffMin >= 1440) ago = `${Math.round(diffMin / 1440)}d ago`;
+
+  if (info.status === 'auth_expired') {
+    return {
+      text: `Auth expired · ${ago}`,
+      tone: 'text-amber-300 border-amber-500/30 bg-amber-500/10',
+    };
+  }
+  if (info.status === 'error') {
+    return {
+      text: `Sync error · ${ago}`,
+      tone: 'text-rose-300 border-rose-500/30 bg-rose-500/10',
+    };
+  }
+  return {
+    text: `Synced ${ago}`,
+    tone: 'text-emerald-300 border-emerald-500/25 bg-emerald-500/10',
+  };
+}
+
+const syncBadge = formatSyncBadge(lastSync);
+---
+
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" href="/favicon.ico" />
+    <meta name="generator" content={Astro.generator} />
+    <title>{title} · Strava Analytics</title>
+  </head>
+  <body class="min-h-screen bg-[#0a0e17] text-gray-100 antialiased">
+    <div class="flex min-h-screen flex-col lg:flex-row">
+      <!-- Desktop Sidebar -->
+      <aside class="hidden lg:flex lg:w-64 lg:shrink-0 lg:flex-col border-r border-gray-800/80 bg-[#0d1320]">
+        <div class="flex h-16 items-center gap-2.5 border-b border-gray-800/80 px-5">
+          <div class="flex h-9 w-9 items-center justify-center rounded-xl bg-[#fc4c02] text-white shadow-lg shadow-orange-500/20">
+            <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M13 4v4l3 3" />
+              <path d="M4 17l5-5 4 4 7-8" />
+            </svg>
+          </div>
+          <div>
+            <div class="text-sm font-bold tracking-tight text-white">Strava Analytics</div>
+            <div class="text-[11px] font-medium text-gray-400">Personal Running Lab</div>
+          </div>
+        </div>
+
+        <nav class="flex-1 space-y-1 px-3 py-4" aria-label="Primary navigation">
+          {navItems.map((item) => {
+            const active = isActive(item.href);
+            return (
+              <a
+                href={item.href}
+                class={`flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors ${
+                  active
+                    ? 'bg-[#fc4c02]/15 text-[#ff7034] ring-1 ring-[#fc4c02]/30'
+                    : 'text-gray-400 hover:bg-gray-800/70 hover:text-gray-100'
+                }`}
+                aria-current={active ? 'page' : undefined}
+              >
+                {item.icon === 'dashboard' && (
+                  <svg class="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <rect x="3" y="3" width="7" height="7" rx="1" />
+                    <rect x="14" y="3" width="7" height="7" rx="1" />
+                    <rect x="14" y="14" width="7" height="7" rx="1" />
+                    <rect x="3" y="14" width="7" height="7" rx="1" />
+                  </svg>
+                )}
+                {item.icon === 'trophy' && (
+                  <svg class="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6" />
+                    <path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18" />
+                    <path d="M4 22h16" />
+                    <path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22" />
+                    <path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22" />
+                    <path d="M18 2H6v7a6 6 0 0 0 12 0V2Z" />
+                  </svg>
+                )}
+                {item.icon === 'chart' && (
+                  <svg class="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M3 3v18h18" />
+                    <path d="m19 9-5 5-4-4-3 3" />
+                  </svg>
+                )}
+                {item.icon === 'list' && (
+                  <svg class="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <line x1="8" y1="6" x2="21" y2="6" />
+                    <line x1="8" y1="12" x2="21" y2="12" />
+                    <line x1="8" y1="18" x2="21" y2="18" />
+                    <line x1="3" y1="6" x2="3.01" y2="6" />
+                    <line x1="3" y1="12" x2="3.01" y2="12" />
+                    <line x1="3" y1="18" x2="3.01" y2="18" />
+                  </svg>
+                )}
+                {item.icon === 'upload' && (
+                  <svg class="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                    <polyline points="17 8 12 3 7 8" />
+                    <line x1="12" y1="3" x2="12" y2="15" />
+                  </svg>
+                )}
+                <span>{item.label}</span>
+              </a>
+            );
+          })}
+        </nav>
+
+        <div class="border-t border-gray-800/80 p-4 space-y-3">
+          <div class={`rounded-lg border px-3 py-2 text-xs font-medium ${syncBadge.tone}`}>
+            {syncBadge.text}
+          </div>
+          <form method="POST" action="/api/auth/logout">
+            <button
+              type="submit"
+              class="flex w-full items-center justify-center gap-2 rounded-lg border border-gray-800 bg-gray-900 px-3 py-2 text-xs font-medium text-gray-300 transition-colors hover:border-gray-700 hover:bg-gray-800 hover:text-white cursor-pointer"
+            >
+              <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+                <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+              </svg>
+              Lock Dashboard
+            </button>
+          </form>
+        </div>
+      </aside>
+
+      <!-- Main Column -->
+      <div class="flex min-w-0 flex-1 flex-col">
+        <!-- Top Header -->
+        <header class="sticky top-0 z-30 border-b border-gray-800/80 bg-[#0a0e17]/90 backdrop-blur-md">
+          <div class="flex h-16 items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
+            <div class="min-w-0">
+              <div class="flex items-center gap-2.5 lg:hidden">
+                <span class="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[#fc4c02] text-white text-xs font-bold">
+                  SA
+                </span>
+                <h1 class="truncate text-base font-bold text-white">{title}</h1>
+              </div>
+              <div class="hidden lg:block">
+                <h1 class="text-lg font-bold tracking-tight text-white">{title}</h1>
+                {description && <p class="text-xs text-gray-400">{description}</p>}
+              </div>
+            </div>
+
+            <div class="flex items-center gap-3">
+              <span class={`hidden sm:inline-flex items-center rounded-full border px-2.5 py-1 text-[11px] font-medium ${syncBadge.tone}`}>
+                {syncBadge.text}
+              </span>
+              <UnitToggle client:load initialUnit={unitSystem} />
+              <form method="POST" action="/api/auth/logout" class="lg:hidden">
+                <button
+                  type="submit"
+                  class="rounded-lg border border-gray-800 bg-gray-900 px-2.5 py-1.5 text-xs font-medium text-gray-300 hover:bg-gray-800 hover:text-white cursor-pointer"
+                  aria-label="Lock dashboard"
+                >
+                  Lock
+                </button>
+              </form>
+            </div>
+          </div>
+
+          <!-- Mobile Nav -->
+          <nav class="flex gap-1 overflow-x-auto border-t border-gray-800/60 px-3 py-2 lg:hidden" aria-label="Mobile navigation">
+            {navItems.map((item) => {
+              const active = isActive(item.href);
+              return (
+                <a
+                  href={item.href}
+                  class={`shrink-0 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+                    active
+                      ? 'bg-[#fc4c02]/15 text-[#ff7034] ring-1 ring-[#fc4c02]/30'
+                      : 'text-gray-400 hover:bg-gray-800/70 hover:text-gray-100'
+                  }`}
+                >
+                  {item.label}
+                </a>
+              );
+            })}
+          </nav>
+        </header>
+
+        <!-- Page Content -->
+        <main class="flex-1 px-4 py-6 sm:px-6 lg:px-8">
+          <div class="mx-auto max-w-7xl">
+            <slot />
+          </div>
+        </main>
+      </div>
+    </div>
+  </body>
+</html>

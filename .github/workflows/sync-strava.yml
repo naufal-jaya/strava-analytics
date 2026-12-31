@@ -1,0 +1,62 @@
+name: Sync Strava Activities
+
+on:
+  schedule:
+    - cron: '0 */12 * * *'
+  workflow_dispatch:
+    inputs:
+      full_backfill:
+        description: 'Ignore watermark and fetch full history'
+        required: false
+        type: boolean
+        default: false
+      limit:
+        description: 'Max activities to hydrate splits/best efforts for'
+        required: false
+        type: string
+        default: '25'
+
+concurrency:
+  group: strava-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: worker
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: worker/package-lock.json
+
+      - name: Install worker dependencies
+        run: npm ci
+
+      - name: Install Playwright Chromium
+        run: npx playwright install chromium --with-deps
+
+      - name: Build worker
+        run: npm run build
+
+      - name: Run Playwright sync worker
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SUPABASE_OWNER_ID: ${{ secrets.SUPABASE_OWNER_ID }}
+          STRAVA_STORAGE_STATE_B64: ${{ secrets.STRAVA_STORAGE_STATE_B64 }}
+        run: |
+          ARGS="--limit=${{ inputs.limit || '25' }}"
+          if [ "${{ inputs.full_backfill }}" = "true" ]; then
+            ARGS="$ARGS --full-backfill"
+          fi
+          node dist/index.js $ARGS

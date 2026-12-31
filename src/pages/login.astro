@@ -1,0 +1,74 @@
+---
+import '../styles/global.css';
+import {
+  SESSION_COOKIE_NAME,
+  sanitizeNextPath,
+  verifySessionToken,
+} from '../lib/auth';
+
+const nextPath = sanitizeNextPath(Astro.url.searchParams.get('next'));
+const hasError = Astro.url.searchParams.get('error') === 'invalid';
+
+const existingToken = Astro.cookies.get(SESSION_COOKIE_NAME)?.value;
+if (verifySessionToken(existingToken)) {
+  return Astro.redirect(nextPath, 302);
+}
+---
+
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>Unlock Dashboard · Strava Analytics</title>
+  </head>
+  <body class="flex min-h-screen items-center justify-center bg-[#0a0e17] px-4 text-gray-100">
+    <div class="w-full max-w-sm rounded-2xl border border-gray-800 bg-[#111827] p-8 shadow-2xl shadow-black/50">
+      <div class="mb-6 flex flex-col items-center text-center">
+        <div class="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-[#fc4c02] text-white shadow-lg shadow-orange-500/25">
+          <svg class="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+            <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+          </svg>
+        </div>
+        <h1 class="text-xl font-bold tracking-tight text-white">Strava Analytics</h1>
+        <p class="mt-1 text-sm text-gray-400">Enter your dashboard passcode to continue</p>
+      </div>
+
+      {hasError && (
+        <div
+          role="alert"
+          class="mb-4 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-center text-xs font-medium text-rose-300"
+        >
+          Incorrect passcode. Please try again.
+        </div>
+      )}
+
+      <form method="POST" action="/api/auth/login" class="space-y-4">
+        <input type="hidden" name="next" value={nextPath} />
+        <div>
+          <label for="passcode" class="mb-1.5 block text-xs font-medium text-gray-300">
+            Passcode
+          </label>
+          <input
+            id="passcode"
+            name="passcode"
+            type="password"
+            required
+            autofocus
+            autocomplete="current-password"
+            placeholder="••••••••"
+            class="w-full rounded-xl border border-gray-700 bg-gray-900/90 px-3.5 py-2.5 text-sm text-white placeholder-gray-500 outline-none transition-colors focus:border-[#fc4c02] focus:ring-2 focus:ring-[#fc4c02]/25"
+          />
+        </div>
+        <button
+          type="submit"
+          class="w-full rounded-xl bg-[#fc4c02] px-4 py-2.5 text-sm font-semibold text-white shadow-lg shadow-orange-500/20 transition-colors hover:bg-[#e34402] cursor-pointer"
+        >
+          Unlock Dashboard
+        </button>
+      </form>
+    </div>
+  </body>
+</html>
